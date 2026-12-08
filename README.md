@@ -1,5 +1,5 @@
 # openjpeg
-This filter decodes JPEG2000 streams through OpenJPEG library.
+This filter decodes JPEG2000 streams, including High Throughput JPEG 2000 (HTJ2K, Part 15: .jph, .jhc, .j2c), through OpenJPEG library.
 
 ## Requirements
 

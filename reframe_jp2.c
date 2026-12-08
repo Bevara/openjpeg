@@ -293,7 +293,11 @@ static GF_Err jp2_process(GF_Filter *filter)
 
 	if (!codecid)
 	{
-		if (!stricmp(ext, "jp2") || !stricmp(ext, "j2k") || !strcmp(mime, "image/jp2"))
+		/* HTJ2K (Part 15) shares the J2K codec id: the HT block decoder in
+		   OpenJPEG >= 2.5 is picked from the COD marker, not from the caller */
+		if (!stricmp(ext, "jp2") || !stricmp(ext, "j2k") || !stricmp(ext, "j2c") || !stricmp(ext, "jpc")
+			|| !stricmp(ext, "jph") || !stricmp(ext, "jhc")
+			|| !strcmp(mime, "image/jp2") || !strcmp(mime, "image/jph") || !strcmp(mime, "image/jphc"))
 		{
 			codecid = GF_CODECID_J2K;
 		}
@@ -425,8 +429,8 @@ static const char *jp2_probe_data(const u8 *data, u32 size, GF_FilterProbeScore 
 static const GF_FilterCapability ReframeJp2Caps[] =
 	{
 		CAP_UINT(GF_CAPS_INPUT, GF_PROP_PID_STREAM_TYPE, GF_STREAM_FILE),
-		CAP_STRING(GF_CAPS_INPUT, GF_PROP_PID_FILE_EXT, "jp2|j2k"),
-		CAP_STRING(GF_CAPS_INPUT, GF_PROP_PID_MIME, "image/jp2"),
+		CAP_STRING(GF_CAPS_INPUT, GF_PROP_PID_FILE_EXT, "jp2|j2k|j2c|jpc|jph|jhc"),
+		CAP_STRING(GF_CAPS_INPUT, GF_PROP_PID_MIME, "image/jp2|image/jph|image/jphc"),
 		CAP_UINT(GF_CAPS_OUTPUT, GF_PROP_PID_STREAM_TYPE, GF_STREAM_VISUAL),
 		CAP_UINT(GF_CAPS_OUTPUT, GF_PROP_PID_CODECID, GF_CODECID_J2K)
 		//	CAP_BOOL(GF_CAPS_OUTPUT_EXCLUDED, GF_PROP_PID_UNFRAMED, GF_TRUE),

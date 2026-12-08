@@ -1,12 +1,12 @@
 {
     "name": "openjpeg",
-    "version": "1.0.2",
-    "description": "JP2000 decoder",
+    "version": "1.0.8",
+    "description": "JPEG 2000 and HTJ2K decoder",
     "filters": [
         "rfjp2",
         "j2kdec"
     ],
-    "help": "This filter decodes JPEG2000 streams through OpenJPEG library.",
+    "help": "This filter decodes JPEG2000 streams, including High Throughput JPEG 2000 (HTJ2K, Part 15: .jph, .jhc, .j2c), through OpenJPEG library.",
     "support": [
         "image"
     ],
@@ -17,7 +17,8 @@
     },
     "Format": [
         "JPEG 2000",
-        "j2k1"
+        "j2k1",
+        "HTJ2K"
     ],
     "using": [
         "mm_solver_minimal_1.0.1",
@@ -35,9 +36,6 @@
                 {
                     "property": "GF_PROP_PID_PIXFMT",
                     "format": [
-                        "GF_PIXEL_GREYSCALE",
-                        "GF_PIXEL_ALPHAGREY",
-                        "GF_PIXEL_RGBA",
                         "GF_PIXEL_RGB",
                         "GF_PIXEL_YUV"
                     ]
@@ -47,7 +45,7 @@
     },
     "patents": {
         "status": "royalty-free",
-        "note": "JPEG 2000 Part 1, royalty-free",
-        "checked": "2026-10-16"
+        "note": "JPEG 2000 Part 1 and Part 15 (HTJ2K), royalty-free",
+        "checked": "2026-12-08"
     }
 }

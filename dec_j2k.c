@@ -156,14 +156,17 @@ skip_dsi:
 			goto skip_dsi;
 		}
 
-		ctx->out_size = ctx->width * ctx->height * ctx->nb_comp /* * ctx->bpp / 8 */;
+		ctx->out_size = ctx->width * ctx->height * 3;
 
+		/*Greyscale, grey+alpha and RGBA all leave as RGB: a GREYSCALE,
+		ALPHAGREY or RGBA pid has no adaptation path to writegen in this build
+		("No suitable filter to adapt caps", AGENTS.md limit 1). Grey is
+		replicated on the three channels, alpha is dropped.*/
 		switch (ctx->nb_comp) {
 		case 1:
-			ctx->pixel_format = GF_PIXEL_GREYSCALE;
-			break;
 		case 2:
-			ctx->pixel_format = GF_PIXEL_ALPHAGREY;
+		case 4:
+			ctx->pixel_format = GF_PIXEL_RGB;
 			break;
 		case 3:
 			/*The jp2h says which of the two three-component layouts this is:
@@ -175,9 +178,6 @@ skip_dsi:
 			uncompressed video, leaving the encoder unconnected.*/
 			ctx->pixel_format = (enum_cs == 18) ? GF_PIXEL_YUV : GF_PIXEL_RGB;
 			break;
-		case 4:
-			ctx->pixel_format = GF_PIXEL_RGBA;
-			break;
 		default:
 			return GF_NOT_SUPPORTED;
 		}
@@ -188,6 +188,14 @@ skip_dsi:
 		if (p) ctx->height = p->value.uint;
 		ctx->nb_comp = 0;
 		ctx->pixel_format = 0;
+		/*A bare codestream has no jp2h: rfjp2 has read the SIZ marker and
+		announces GREYSCALE, ALPHAGREY, RGB or RGBA from the component count.
+		That property is copied below and the graph is resolved from it, so it
+		must already say RGB here - correcting it in process() is too late, and
+		a greyscale .j2c/.jhc then fails at writegen.*/
+		p = gf_filter_pid_get_property(pid, GF_PROP_PID_PIXFMT);
+		if (p && (p->value.uint != GF_PIXEL_YUV))
+			ctx->pixel_format = GF_PIXEL_RGB;
 	}
 
 	ctx->ipid = pid;
@@ -202,7 +210,7 @@ skip_dsi:
 	gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_WIDTH, &PROP_UINT(ctx->width) );
 	gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_HEIGHT, &PROP_UINT(ctx->height) );
 	if (ctx->pixel_format) {
-		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( (ctx->pixel_format == GF_PIXEL_YUV) ? ctx->width : ctx->width * ctx->nb_comp) );
+		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( (ctx->pixel_format == GF_PIXEL_YUV) ? ctx->width : ctx->width * 3) );
 		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_PIXFMT, &PROP_UINT(ctx->pixel_format) );
 		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_COLR_RANGE, &PROP_BOOL(GF_TRUE) );
 	}
@@ -452,29 +460,28 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 	h = cinfo.image_h;
 #endif
 	ctx->bpp = ctx->nb_comp * 8;
-	if ((u64)ctx->width * ctx->height * ctx->nb_comp > (u64)GF_UINT_MAX) {
+	if ((u64)ctx->width * ctx->height * 3 > (u64)GF_UINT_MAX) {
 		return GF_BAD_PARAM;
 	}
-	ctx->out_size = ctx->width * ctx->height * ctx->nb_comp;
+	ctx->out_size = ctx->width * ctx->height * 3;
 
+	/*1, 2 and 4 components leave as RGB, see configure_pid*/
 	switch (ctx->nb_comp) {
 	case 1:
-		pf = GF_PIXEL_GREYSCALE;
-		break;
 	case 2:
-		pf = GF_PIXEL_ALPHAGREY;
-		break;
 	case 3:
+	case 4:
 		pf = GF_PIXEL_RGB;
 		break;
-	case 4:
-		pf = GF_PIXEL_RGBA;
-		break;
 	default:
+		opj_image_destroy(image);
 		gf_filter_pid_drop_packet(ctx->ipid);
 		return GF_NOT_SUPPORTED;
 	}
-	if ((image->comps[0].w==2*image->comps[1].w)
+	/*comps[1] and comps[2] only exist from 3 components on: this test used
+	to read past the array on a greyscale image*/
+	if ((ctx->nb_comp==3)
+		&& (image->comps[0].w==2*image->comps[1].w)
 		&& (image->comps[1].w==image->comps[2].w)
 		&& (image->comps[0].h==2*image->comps[1].h)
 		&& (image->comps[1].h==image->comps[2].h)) {
@@ -498,7 +505,7 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 		changed = GF_TRUE;
 	}
 	if (changed) {
-		if ((u64)ctx->width * ctx->height * ctx->nb_comp > (u64)GF_UINT_MAX) {
+		if ((u64)ctx->width * ctx->height * 3 > (u64)GF_UINT_MAX) {
 			return GF_BAD_PARAM;
 		}
 		/*A YUV 4:2:0 frame is w*h*3/2, not w*h*3: the subsampled case above had
@@ -508,8 +515,8 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 		the allocator had left there.*/
 		ctx->out_size = (ctx->pixel_format == GF_PIXEL_YUV)
 			? (ctx->width * ctx->height * 3 / 2)
-			: (ctx->width * ctx->height * ctx->nb_comp);
-		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( (ctx->pixel_format == GF_PIXEL_YUV) ? ctx->width : ctx->width * ctx->nb_comp) );
+			: (ctx->width * ctx->height * 3);
+		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( (ctx->pixel_format == GF_PIXEL_YUV) ? ctx->width : ctx->width * 3) );
 	}
 
 #if OPENJP2
@@ -539,15 +546,13 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 	hr = int_ceildivpow2(image->comps[0].h, image->comps[0].factor);
 	wh = wr*hr;
 
-	if (ctx->nb_comp==1) {
-		if ((w==wr) && (h==hr)) {
-			for (i=0; i<wh; i++) {
-				buffer[i] = image->comps[0].data[i];
-			}
-		} else {
-			for (i=0; i<wh; i++) {
-				buffer[i] = image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-			}
+	if ((ctx->nb_comp==1) || (ctx->nb_comp==2)) {
+		/*grey (and grey+alpha, alpha dropped) replicated on R, G and B*/
+		for (i=0; i<wh; i++) {
+			u8 v = ((w==wr) && (h==hr))
+				? image->comps[0].data[i]
+				: image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
+			buffer[3*i] = buffer[3*i+1] = buffer[3*i+2] = v;
 		}
 	}
 	else if (ctx->nb_comp==3) {
@@ -615,21 +620,20 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 		if ((image->comps[0].w==image->comps[1].w) && (image->comps[1].w==image->comps[2].w) && (image->comps[2].w==image->comps[3].w)
 		        && (image->comps[0].h==image->comps[1].h) && (image->comps[1].h==image->comps[2].h) && (image->comps[2].h==image->comps[3].h)) {
 
+			/*alpha dropped, see configure_pid*/
 			if ((w==wr) && (h==hr)) {
 				for (i=0; i<wh; i++) {
-					u32 idx = 4*i;
+					u32 idx = 3*i;
 					buffer[idx] = image->comps[0].data[i];
 					buffer[idx+1] = image->comps[1].data[i];
 					buffer[idx+2] = image->comps[2].data[i];
-					buffer[idx+3] = image->comps[3].data[i];
 				}
 			} else {
 				for (i=0; i<wh; i++) {
-					u32 idx = 4*i;
+					u32 idx = 3*i;
 					buffer[idx] = image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
 					buffer[idx+1] = image->comps[1].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
 					buffer[idx+2] = image->comps[2].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-					buffer[idx+3] = image->comps[3].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
 				}
 			}
 		}
