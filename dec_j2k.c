@@ -160,7 +160,7 @@ skip_dsi:
 
 		/*Greyscale, grey+alpha and RGBA all leave as RGB: a GREYSCALE,
 		ALPHAGREY or RGBA pid has no adaptation path to writegen in this build
-		("No suitable filter to adapt caps", AGENTS.md limit 1). Grey is
+		("No suitable filter to adapt caps"). Grey is
 		replicated on the three channels, alpha is dropped.*/
 		switch (ctx->nb_comp) {
 		case 1:
