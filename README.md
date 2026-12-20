@@ -1,6 +1,16 @@
 # openjpeg
 This filter decodes JPEG2000 streams, including High Throughput JPEG 2000 (HTJ2K, Part 15: .jph, .jhc, .j2c), through OpenJPEG library.
 
+## 16-bit grey for a DICOM demultiplexer
+
+When the source of a bare codestream declares the pixel format
+`GF_4CC('G','R','1','6')` - 16-bit grey, little endian, the stored value
+right-aligned, which the `dicom` filter sets on grey frames - a
+one-component picture leaves in that format with all its bits, signed
+samples keeping their two's complement bits, instead of being cut to 8 bits
+and replicated to RGB. The `greywin` filter then windows it. Other
+pictures, and every other source, are decoded as before.
+
 ## Requirements
 
 [CMake](https://cmake.org/) is used as a build system. To install it, follow

@@ -69,9 +69,26 @@ typedef struct
 	u32 cfg_crc;
 	/*no support for scalability with JPEG (progressive JPEG to test)*/
 	u32 bpp, nb_comp, width, height, out_size, pixel_format, dsi_size;
+	/*the source asks for 16-bit grey (a DICOM demultiplexer): one-component
+	pictures then leave with their samples as they are, not cut to 8 bits*/
+	Bool grey16;
 	char *dsi;
 } GF_J2KCtx;
 
+
+/*16-bit grey, little endian, the stored value right-aligned: GPAC has no
+such format, the DICOM demultiplexer and the windowing filter share it by
+this value*/
+#ifndef GF_PIXEL_GREY16
+#define GF_PIXEL_GREY16 GF_4CC('G', 'R', '1', '6')
+#endif
+
+static u32 j2kdec_stride(GF_J2KCtx *ctx)
+{
+	if (ctx->pixel_format == GF_PIXEL_YUV) return ctx->width;
+	if (ctx->pixel_format == GF_PIXEL_GREY16) return ctx->width * 2;
+	return ctx->width * 3;
+}
 
 static GF_Err j2kdec_configure_pid(GF_Filter *filter, GF_FilterPid *pid, Bool is_remove)
 {
@@ -194,7 +211,10 @@ skip_dsi:
 		must already say RGB here - correcting it in process() is too late, and
 		a greyscale .j2c/.jhc then fails at writegen.*/
 		p = gf_filter_pid_get_property(pid, GF_PROP_PID_PIXFMT);
-		if (p && (p->value.uint != GF_PIXEL_YUV))
+		ctx->grey16 = (p && (p->value.uint == GF_PIXEL_GREY16)) ? GF_TRUE : GF_FALSE;
+		if (ctx->grey16)
+			ctx->pixel_format = GF_PIXEL_GREY16;
+		else if (p && (p->value.uint != GF_PIXEL_YUV))
 			ctx->pixel_format = GF_PIXEL_RGB;
 	}
 
@@ -210,7 +230,7 @@ skip_dsi:
 	gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_WIDTH, &PROP_UINT(ctx->width) );
 	gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_HEIGHT, &PROP_UINT(ctx->height) );
 	if (ctx->pixel_format) {
-		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( (ctx->pixel_format == GF_PIXEL_YUV) ? ctx->width : ctx->width * 3) );
+		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( j2kdec_stride(ctx) ) );
 		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_PIXFMT, &PROP_UINT(ctx->pixel_format) );
 		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_COLR_RANGE, &PROP_BOOL(GF_TRUE) );
 	}
@@ -489,6 +509,10 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 		ctx->out_size = 3*ctx->width*ctx->height/2;
 		changed = GF_TRUE;
 	}
+	if (ctx->grey16 && (ctx->nb_comp==1)) {
+		pf = GF_PIXEL_GREY16;
+		ctx->out_size = 2*ctx->width*ctx->height;
+	}
 	if (ctx->pixel_format!=pf) {
 		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_PIXFMT, &PROP_UINT(pf) );
 		ctx->pixel_format = pf;
@@ -515,8 +539,10 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 		the allocator had left there.*/
 		ctx->out_size = (ctx->pixel_format == GF_PIXEL_YUV)
 			? (ctx->width * ctx->height * 3 / 2)
+			: (ctx->pixel_format == GF_PIXEL_GREY16)
+			? (ctx->width * ctx->height * 2)
 			: (ctx->width * ctx->height * 3);
-		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( (ctx->pixel_format == GF_PIXEL_YUV) ? ctx->width : ctx->width * 3) );
+		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( j2kdec_stride(ctx) ) );
 	}
 
 #if OPENJP2
@@ -546,7 +572,18 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 	hr = int_ceildivpow2(image->comps[0].h, image->comps[0].factor);
 	wh = wr*hr;
 
-	if ((ctx->nb_comp==1) || (ctx->nb_comp==2)) {
+	if (ctx->pixel_format == GF_PIXEL_GREY16) {
+		/*the samples as they are, little endian; a signed one keeps its two's
+		complement bits, for the windowing filter to extend*/
+		for (i=0; i<wh; i++) {
+			u16 v = (u16) (((w==wr) && (h==hr))
+				? image->comps[0].data[i]
+				: image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)]);
+			buffer[2*i] = (u8) (v & 0xFF);
+			buffer[2*i+1] = (u8) (v >> 8);
+		}
+	}
+	else if ((ctx->nb_comp==1) || (ctx->nb_comp==2)) {
 		/*grey (and grey+alpha, alpha dropped) replicated on R, G and B*/
 		for (i=0; i<wh; i++) {
 			u8 v = ((w==wr) && (h==hr))
