@@ -526,7 +526,8 @@ u8 gf_cenc_key_info_get_iv_size(const u8 *key_info, u32 key_info_size, u32 key_i
 /*!
 \brief validate a CENC key info chunk
 
-Checks whether a CENC key info chunk is valid or not
+Checks key record bounds and IV lengths. Nonzero per-sample and constant IV
+sizes must be 8 or 16 bytes; zero is allowed for a clear default.
 \param key_info CENC key info buffer
 \param key_info_size CENC key info buffer size
 \return GF_TRUE if this chunk looks like a CENC key info buffer, GF_FALSE otherwise
@@ -589,31 +590,6 @@ GF_Err gf_sys_init(GF_MemTrackerType mem_tracker_type, const char *profile);
 
 Closes allocated system resources opened by \ref gf_sys_init.
 \note This can be called several times but systems resources will be closed when no more users are accounted for.
-
-When JavaScript APIs are loaded, the JS runtime is destroyed in this function call.
-If your application needs to reload GPAC a second time after this, you MUST prevent JS runtime destruction otherwise the application will crash due to static JS class definitions refering to freed memory.
-To prevent destruction, make sure you have called
- \code gf_opts_set_key("temp", "static-jsrt", "true"); \endcode
-
-before calling \ref gf_sys_close. For example:
-
-\code
-gf_sys_init(GF_MemTrackerNone, NULL);
-//run your code, eg a filter session
-
-//prevent JSRT destruction
-gf_opts_set_key("temp", "static-jsrt", "true");
-gf_sys_close();
-
-//The JSRT is still valid
-
-gf_sys_init(GF_MemTrackerNone, NULL);
-//run your code, eg another filter session
-
-//do NOT prevent JSRT, parent app will exit after this call
-gf_sys_close();
-
-\endcode
 
  */
 void gf_sys_close();
@@ -1117,7 +1093,18 @@ void gf_log_pop_extra(const GF_LogExtra *log);
 */
 void gf_log_reset_extras();
 
-#define GF_DBG(fmt, ...) fprintf(stderr, "%s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__)
+//#define GF_DBG(fmt, ...) fprintf(stderr, "%s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__)
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
+    #define GF_FUNC_NAME __func__
+#elif defined(__GNUC__) || defined(__clang__)
+    #define GF_FUNC_NAME __FUNCTION__
+#else
+    #define GF_FUNC_NAME "nofunc"
+#endif
+
+#define GF_DBG(fmt, ...) \
+    fprintf(stderr, "%s:%d:%s: " fmt "\n", __FILE__, __LINE__, GF_FUNC_NAME, ##__VA_ARGS__)
+
 
 /*!	@} */
 
@@ -1929,7 +1916,7 @@ typedef struct
 	Bool system;
 	/*!File size in bytes*/
 	u64 size;
-	/*!File last modif time in UTC seconds*/
+	/*!File last modif time in UTC microseconds since epoch*/
 	u64 last_modified;
 } GF_FileEnumInfo;
 
@@ -2285,8 +2272,21 @@ Computes the CRC32 value of a buffer.
 u32 gf_crc_32(const u8 *data, u32 size);
 
 
+/*! Compression framing used by gf_gz_compress_payload_ex / gf_gz_decompress_payload_ex
+\hideinitializer
+ */
+typedef enum
+{
+	/*! raw DEFLATE stream (RFC 1951), no header nor trailer */
+	GF_COMP_RAW	= 0,
+	/*! gzip framing (RFC 1952) */
+	GF_COMP_GZ	= 1,
+	/*! zlib framing (RFC 1950) */
+	GF_COMP_ZLIB	= 2,
+} GF_CompFraming;
+
 /**
-Compresses a data buffer in place using zlib/deflate. Buffer may be reallocated in the process.
+Compresses a data buffer in place using raw DEFLATE (RFC 1951, no zlib/gzip header). Buffer may be reallocated in the process.
 \param data pointer to the data buffer to be compressed
 \param data_len length of the data buffer to be compressed
 \param out_size pointer for output buffer size
@@ -2295,20 +2295,20 @@ Compresses a data buffer in place using zlib/deflate. Buffer may be reallocated 
 GF_Err gf_gz_compress_payload(u8 **data, u32 data_len, u32 *out_size);
 
 /**
-Compresses a data buffer in place using zlib/deflate. Buffer may be reallocated in the process.
+Compresses a data buffer in place using deflate. Buffer may be reallocated in the process.
 \param data pointer to the data buffer to be compressed
 \param data_len length of the data buffer to be compressed
 \param out_size pointer for output buffer size
 \param data_offset offset in source buffer - the input payload size is data_len - data_offset
 \param skip_if_larger if GF_TRUE, will not override source buffer if compressed version is larger than input data
 \param out_comp_data if not NULL, the compressed result is set in this pointer rather than doing inplace compression
-\param use_gz if true, GZ header is present
+\param comp_mode compression framing, one of GF_COMP_RAW, GF_COMP_GZ, GF_COMP_ZLIB
 \return error if any
  */
-GF_Err gf_gz_compress_payload_ex(u8 **data, u32 data_len, u32 *out_size, u8 data_offset, Bool skip_if_larger, u8 **out_comp_data, Bool use_gz);
+GF_Err gf_gz_compress_payload_ex(u8 **data, u32 data_len, u32 *out_size, u8 data_offset, Bool skip_if_larger, u8 **out_comp_data, GF_CompFraming comp_mode);
 
 /**
-Decompresses a data buffer using zlib/inflate.
+Decompresses a data buffer using raw DEFLATE (RFC 1951, no zlib/gzip header).
 \param data data buffer to be decompressed
 \param data_len length of the data buffer to be decompressed
 \param uncompressed_data pointer to the uncompressed data buffer. The resulting buffer is NULL-terminated. It is the responsibility of the caller to free this buffer.
@@ -2318,15 +2318,15 @@ Decompresses a data buffer using zlib/inflate.
 GF_Err gf_gz_decompress_payload(u8 *data, u32 data_len, u8 **uncompressed_data, u32 *out_size);
 
 /**
-Decompresses a data buffer using zlib/inflate.
+Decompresses a data buffer using inflate.
 \param data data buffer to be decompressed
 \param data_len length of the data buffer to be decompressed
 \param uncompressed_data pointer to the uncompressed data buffer. The resulting buffer is NULL-terminated. It is the responsibility of the caller to free this buffer.
 \param out_size size of the uncompressed buffer
-\param use_gz if true, gz header is present
+\param comp_mode compression framing, one of GF_COMP_RAW, GF_COMP_GZ, GF_COMP_ZLIB
 \return error if any
  */
-GF_Err gf_gz_decompress_payload_ex(u8 *data, u32 data_len, u8 **uncompressed_data, u32 *out_size, Bool use_gz);
+GF_Err gf_gz_decompress_payload_ex(u8 *data, u32 data_len, u8 **uncompressed_data, u32 *out_size, GF_CompFraming comp_mode);
 
 
 /**

@@ -1223,6 +1223,7 @@ enum
 	GF_PROP_PID_CLAP_Y = GF_4CC('C','L','P','Y'),
 	GF_PROP_PID_NUM_VIEWS = GF_4CC('P','N','B','V'),
 	GF_PROP_PID_DOLBY_VISION = GF_4CC('D','O','V','I'),
+	GF_PROP_PID_PRESELECTION = GF_4CC('P', 'R', 'E', 'S'),
 	GF_PROP_PID_BITRATE = GF_4CC('R','A','T','E'),
 	GF_PROP_PID_MAXRATE = GF_4CC('M','R','A','T'),
 	GF_PROP_PID_TARGET_RATE = GF_4CC('T','B','R','T'),
@@ -1416,7 +1417,7 @@ enum
 	//internal for HLS playlist reference, gives a unique ID identifying media mux, and indicated in packets carrying child playlists
 	GF_PROP_PCK_HLS_REF = GF_4CC('H','P','L','R'),
 	GF_PROP_PID_HLS_REF = GF_4CC('P','H','L','R'),
-	//internal for low latency HLS abd DASH:
+	//internal for low latency HLS and DASH:
 	//0 or not present: no low latency
 	//1: LL-HLS byte-range mode
 	//2: LL-HLS or DASH SSR separate parts mode
@@ -1435,6 +1436,8 @@ enum
 	GF_PROP_PCK_HLS_VARIANT_NAME = GF_4CC('D','H','L','N'),
 	GF_PROP_PID_HLS_KMS = GF_4CC('H','L','S','K'),
 	GF_PROP_PID_HLS_IV = GF_4CC('H','L','S','I'),
+	GF_PROP_PID_LAURL = GF_4CC('L','A','U','R'),
+	GF_PROP_PID_CERTURL = GF_4CC('C','E','U','R'),
 	GF_PROP_PID_CLEARKEY_URI = GF_4CC('C','C','K','U'),
 	GF_PROP_PID_CLEARKEY_KID = GF_4CC('C','C','K','I'),
 	GF_PROP_PID_DASH_SPARSE = GF_4CC('D','S','S','G'),
@@ -2560,7 +2563,7 @@ typedef enum
 	/*! Indicates the filter uses async tools (JS promises & co) blocking the calling thread until resolved - only needed for emscripten multithreaded support*/
 	GF_FS_REG_ASYNC_BLOCK = 1<<17,
 	/*! Indicates a dynamic instance of the filter can be reused in resolver even if the source PID already has a possible link to an explicit non-sink filter
-		This is typically required by PID merger filters allowing implicit loading (tileagg, hevcmerge, etc)
+		This is typically required by PID merger filters allowing implicit loading (tileagg, av1/hevcmerge, etc)
 	*/
 	GF_FS_REG_DYNAMIC_REUSE = 1<<18,
 
@@ -4457,7 +4460,7 @@ void gf_filter_pid_discard_block(GF_FilterPid *PID);
 */
 char *gf_filter_pid_get_destination(GF_FilterPid *PID);
 
-/*! Gets URL  argument of first source of PID if any - memory shall be freed by caller.
+/*! Gets URL argument of first source of PID if any - memory shall be freed by caller.
 \param PID the target filter PID
 \return source URL string or NULL if error
 */
@@ -4528,7 +4531,7 @@ void *gf_filter_pid_get_alias_udta(GF_FilterPid *PID);
 */
 GF_Filter *gf_filter_pid_get_owner(GF_FilterPid *PID);
 
-/*! Gets the filter owning the  input PID
+/*! Gets the filter owning the input PID
 \param PID the target filter PID
 \return the filter owning the PID or NULL if error
 */

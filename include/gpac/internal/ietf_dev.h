@@ -222,12 +222,12 @@ Bool gf_rtp_is_disc(GF_RTPChannel *ch);
 	pos += _alen; \
 }
 
- 
+
 #define RTSP_WRITE_ALLOC_STR(buf, buf_size, pos, str)		\
 	if (str){	\
 		RTSP_WRITE_ALLOC_STR_WITHOUT_CHECK(buf, buf_size, pos, str);	\
 	}	\
-	
+
 #define RTSP_WRITE_HEADER(buf, buf_size, pos, type, str)		\
 	if( str ) {	\
 	RTSP_WRITE_ALLOC_STR(buf, buf_size, pos, type);		\
@@ -235,7 +235,7 @@ Bool gf_rtp_is_disc(GF_RTPChannel *ch);
 	RTSP_WRITE_ALLOC_STR(buf, buf_size, pos, str);		\
 	RTSP_WRITE_ALLOC_STR(buf, buf_size, pos, "\r\n");	\
 	}	\
- 
+
 #define RTSP_WRITE_INT(buf, buf_size, pos, d, sig)	{	\
 	char temp[50]; \
 	if (sig < 0) { \
@@ -279,10 +279,6 @@ typedef enum
 	RTSP_HTTP_SERVER,
 	RTSP_HTTP_DISABLE
 } RTSP_HTTP_Tunnel;
-
-#ifdef GPAC_HAS_SSL
-#include <openssl/ssl.h>
-#endif
 
 /**************************************
 		RTSP Session
@@ -348,9 +344,7 @@ struct _tag_rtsp_session
 	u32 async_buf_size, async_buf_alloc;
 
 #ifdef GPAC_HAS_SSL
-	Bool use_ssl, ssl_connect_pending;
-	SSL_CTX *ssl_ctx;
-	SSL *ssl, *ssl_http;
+	struct _rtsp_ssl_ctx *ssl_c;
 #endif
 
 };
@@ -380,8 +374,7 @@ GF_RTSPTransport *gf_rtsp_transport_parse(u8 *buffer);
 GF_Err gf_rtsp_parse_header(u8 *buffer, u32 BufferSize, u32 BodyStart, GF_RTSPCommand *com, GF_RTSPResponse *rsp);
 void gf_rtsp_set_command_value(GF_RTSPCommand *com, char *Header, char *Value);
 void gf_rtsp_set_response_value(GF_RTSPResponse *rsp, char *Header, char *Value);
-
-
+u32 gf_rtsp_parse_content_length(const char *value, u32 len);
 
 
 
@@ -570,4 +563,3 @@ struct __tag_rtp_depacketizer
 #endif /*GPAC_DISABLE_STREAMING*/
 
 #endif	/*_GF_IETF_DEV_H_*/
-

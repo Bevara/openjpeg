@@ -46,9 +46,9 @@
 
 // WARNING: when bumping, reflect the changes in share/python/libgpac.py !!
 /*! ABI Major number of libgpac */
-#define GPAC_VERSION_MAJOR 16
+#define GPAC_VERSION_MAJOR 19
 /*! ABI Minor number of libgpac */
-#define GPAC_VERSION_MINOR 25
+#define GPAC_VERSION_MINOR 2
 /*! ABI Micro number of libgpac */
 #define GPAC_VERSION_MICRO 0
 

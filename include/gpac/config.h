@@ -2,8 +2,6 @@
 #ifndef GF_CONFIG_H
 #define GF_CONFIG_H
 #define GPAC_CONFIGURATION "(emscripten build)"
-#define GF_STATIC static
-#define GF_NOT_EXPORTED
 #define GPAC_STATIC_BUILD
 #define GPAC_HAS_MTIM_NSEC
 #define GPAC_DISABLE_OGG
