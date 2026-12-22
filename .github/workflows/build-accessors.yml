@@ -12,7 +12,7 @@ env:
   # Must match Bevara/third_parties/emsdk_vers.txt: the prebuilt libraries in
   # lib/ are compiled with that emsdk, and an older wasm-opt rejects the
   # target features they carry (e.g. bulk-memory-opt).
-  EMCC_VERSION: 6.0.8
+  EMCC_VERSION: 7.0.5
   TAG_NUMBER: 1
 
 permissions:
