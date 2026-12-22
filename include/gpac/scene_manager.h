@@ -342,7 +342,13 @@ void gf_sm_load_done(GF_SceneLoader *sload);
 \param clean_at_end if GF_TRUE, associated parser is terminated. Otherwise, a call to gf_sm_load_done must be done to clean resources (needed for SAX progressive loading)
 \return error if any
 */
+#ifdef GPAC_CONFIG_EMSCRIPTEN
+/*the symbol gf_sm_load_string keeps its three arguments, for the side modules already built (btplay): WebAssembly
+refuses a call whose signature differs. This one, with the length, is linked as gf_sm_load_string_len*/
+GF_Err gf_sm_load_string(GF_SceneLoader *sload, const char *str, u32 byte_len, Bool clean_at_end) __asm__("gf_sm_load_string_len");
+#else
 GF_Err gf_sm_load_string(GF_SceneLoader *sload, const char *str, u32 byte_len, Bool clean_at_end);
+#endif
 
 #ifndef GPAC_DISABLE_SCENE_ENCODER
 

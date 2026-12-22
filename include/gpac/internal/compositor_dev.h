@@ -298,7 +298,7 @@ struct __tag_compositor
 	Bool fullscreen_postponed;
 	Bool sys_frames_pending;
 
-	Bool amc, async, hide;
+	Bool amc, async;
 	u32 asr, ach, alayout, afmt, asize, avol, apan, abuf;
 	Double max_aspeed, max_vspeed;
 	u32 buffer, rbuffer, mbuffer, ntpsync;
@@ -745,6 +745,9 @@ struct __tag_compositor
 	u32 reload_state;
 	char *reload_url;
 
+	/*upstream declares it next to async. The scene decoders built as side modules (btplay, bifsdec) read fields
+	of this structure, so a new one goes last: those built against an earlier GPAC keep working*/
+	Bool hide;
 };
 
 typedef struct
