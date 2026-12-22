@@ -486,7 +486,9 @@ typedef struct
 	Bool loop_filter_across_tiles_enabled_flag;
 	s32 pic_init_qp_minus26;
 	u32 num_tile_columns, num_tile_rows;
-	u32 column_width[22], row_height[22];
+	//at most 20 columns and 22 rows (level 6.2). The two arrays keep the size they had together as [22] and [20]:
+	//side modules already built hold a HEVCState that the solver reads (gf_sei_init_from_hevc)
+	u32 column_width[20], row_height[22];
 
 	Bool sign_data_hiding_flag, constrained_intra_pred_flag, transform_skip_enabled_flag, cu_qp_delta_enabled_flag, transquant_bypass_enable_flag;
 	u32 diff_cu_qp_delta_depth, pic_cb_qp_offset, pic_cr_qp_offset;
@@ -1055,7 +1057,6 @@ typedef struct
 
 	/*frame parsing state*/
 	AV1StateFrame frame_state;
-	AV1ParseOffsets *parse_offsets;
 
 	/*layer sizes for AVIF a1lx*/
 	u32 layer_size[4];
@@ -1070,6 +1071,9 @@ typedef struct
 
 	// detected rpu data in current access unit
 	Bool dolby_rpu_detected;
+
+	//last: the side modules already built know the fields above only
+	AV1ParseOffsets *parse_offsets;
 } AV1State;
 
 GF_Err aom_av1_parse_temporal_unit_from_section5(GF_BitStream *bs, AV1State *state);
