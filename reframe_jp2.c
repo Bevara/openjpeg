@@ -262,7 +262,14 @@ static GF_Err jp2_process(GF_Filter *filter)
 
 			opj_stream_set_user_data(stream, &ojp2frame, NULL);
 			opj_stream_set_user_data_length(stream, ojp2frame.len);
-			opj_read_header(stream, codec, &image);
+			if (!opj_read_header(stream, codec, &image) || !image)
+			{
+				if (image) opj_image_destroy(image);
+				opj_stream_destroy(stream);
+				opj_destroy_codec(codec);
+				gf_filter_pid_drop_packet(ctx->ipid);
+				return GF_NON_COMPLIANT_BITSTREAM;
+			}
 
 			switch (image->numcomps)
 			{
@@ -284,6 +291,10 @@ static GF_Err jp2_process(GF_Filter *filter)
 			opj_stream_destroy(stream);
 			opj_destroy_codec(codec);
 		}
+		/* a still picture is wanted in RGB, even when it is stored as
+		 * luminance and differences of colour */
+		else
+			pf = GF_PIXEL_RGB;
 #endif
 
 	prop = gf_filter_pid_get_property(ctx->ipid, GF_PROP_PID_FILE_EXT);

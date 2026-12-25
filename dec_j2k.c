@@ -37,6 +37,7 @@
 #include <gpac/isomedia.h>
 
 #include <openjpeg.h>
+#include <math.h>
 
 #ifdef OPJ_PROFILE_NONE
 #define OPENJP2	1
@@ -72,6 +73,15 @@ typedef struct
 	/*the source asks for 16-bit grey (a DICOM demultiplexer): one-component
 	pictures then leave with their samples as they are, not cut to 8 bits*/
 	Bool grey16;
+	/*three components of the same size are luminance and differences, not
+	red, green and blue: only the container knows*/
+	Bool ycc;
+	/*the source is a still picture: RGB is wanted, whatever is stored*/
+	Bool to_rgb;
+	/*XYZ colours, those of digital cinema; the table is made when needed*/
+	Bool xyz;
+	Float *xyz_linear;
+	u8 *xyz_gamma;
 	char *dsi;
 } GF_J2KCtx;
 
@@ -82,6 +92,110 @@ this value*/
 #ifndef GF_PIXEL_GREY16
 #define GF_PIXEL_GREY16 GF_4CC('G', 'R', '1', '6')
 #endif
+
+/*A sample on 8 bits, whatever its depth and sign.*/
+static GFINLINE u8 j2kdec_sample(const opj_image_comp_t *c, u32 x, u32 y, Bool ycc)
+{
+	s32 v = c->data[(size_t)y * c->w + x];
+	s32 max;
+	if (c->sgnd) v += 1 << (c->prec - 1);
+	if (c->prec == 8) return (u8) v;
+	max = (s32) (((u32)1 << c->prec) - 1);
+	if (v < 0) v = 0;
+	if (v > max) v = max;
+	/*the levels of video are powers of two: 940 in 10 bits is 235 in 8*/
+	if (ycc && (c->prec > 8)) {
+		v = (v + (1 << (c->prec - 9))) >> (c->prec - 8);
+		return (v > 255) ? 255 : (u8) v;
+	}
+	return (u8) (((u64) v * 255 + max / 2) / max);
+}
+
+/*Luminance and differences, in any of the usual samplings, to 4:2:0.*/
+static void j2kdec_write_yuv420(const opj_image_t *image, u32 width, u32 height, u8 *out)
+{
+	u32 c, x, y;
+	for (y=0; y<height; y++)
+		for (x=0; x<width; x++)
+			*out++ = j2kdec_sample(&image->comps[0], x, y, GF_TRUE);
+
+	for (c=1; c<3; c++) {
+		const opj_image_comp_t *p = &image->comps[c];
+		/*how many of its samples make one of the result*/
+		u32 nx = (p->w == image->comps[0].w) ? 2 : 1;
+		u32 ny = (p->h == image->comps[0].h) ? 2 : 1;
+		for (y=0; y<height/2; y++) {
+			for (x=0; x<width/2; x++) {
+				u32 i, j, sum = 0;
+				for (j=0; j<ny; j++)
+					for (i=0; i<nx; i++)
+						sum += j2kdec_sample(p, x*nx+i, y*ny+j, GF_TRUE);
+				*out++ = (u8) ((sum + nx*ny/2) / (nx*ny));
+			}
+		}
+	}
+}
+
+/*The same as RGB, for a still picture: sYCC has the matrix of BT.601 and the
+full range (ISO/IEC 15444-1, annex M).*/
+static void j2kdec_write_ycc_rgb(const opj_image_t *image, u32 width, u32 height, u32 line, u8 *out)
+{
+	u32 x, y, c;
+	const opj_image_comp_t *b = &image->comps[1], *r = &image->comps[2];
+	u32 bx = (b->w == image->comps[0].w) ? 0 : 1, by = (b->h == image->comps[0].h) ? 0 : 1;
+	u32 rx = (r->w == image->comps[0].w) ? 0 : 1, ry = (r->h == image->comps[0].h) ? 0 : 1;
+	for (y=0; y<height; y++) {
+		u8 *dst = out + (size_t)y * line * 3;
+		for (x=0; x<width; x++) {
+			s32 l = j2kdec_sample(&image->comps[0], x, y, GF_FALSE) * 1024 + 512;
+			s32 cb = (s32) j2kdec_sample(b, x>>bx, y>>by, GF_FALSE) - 128;
+			s32 cr = (s32) j2kdec_sample(r, x>>rx, y>>ry, GF_FALSE) - 128;
+			s32 v[3];
+			v[0] = l + 1436*cr;
+			v[1] = l - 352*cb - 731*cr;
+			v[2] = l + 1815*cb;
+			for (c=0; c<3; c++)
+				*dst++ = (v[c] < 0) ? 0 : (v[c] > 261120) ? 255 : (u8) (v[c] >> 10);
+		}
+	}
+}
+
+/*Digital cinema (SMPTE ST 428-1): X, Y and Z to the power 1/2.6 on 12 bits,
+52.37 cd/m2 at the most, white being at 48. To the colours of BT.709.*/
+#define XYZ_STEPS	4096
+static Bool j2kdec_write_xyz(GF_J2KCtx *ctx, const opj_image_t *image, u32 width, u32 height, u8 *out)
+{
+	static const Float m[9] = {3.2409699f, -1.5373832f, -0.4986108f, -0.9692436f, 1.8759675f, 0.0415551f, 0.0556301f, -0.2039770f, 1.0569715f};
+	u32 i, c, x, y;
+	if (!ctx->xyz_linear) {
+		ctx->xyz_linear = gf_malloc(sizeof(Float) * XYZ_STEPS);
+		ctx->xyz_gamma = gf_malloc(XYZ_STEPS);
+		if (!ctx->xyz_linear || !ctx->xyz_gamma) return GF_FALSE;
+		for (i=0; i<XYZ_STEPS; i++) {
+			Double v = (Double) i / (XYZ_STEPS-1);
+			ctx->xyz_linear[i] = (Float) (pow(v, 2.6) * 52.37 / 48.0);
+			ctx->xyz_gamma[i] = (u8) (pow(v, 1/2.2) * 255 + 0.5);
+		}
+	}
+	for (y=0; y<height; y++) {
+		for (x=0; x<width; x++) {
+			Float v[3];
+			for (c=0; c<3; c++) {
+				const opj_image_comp_t *p = &image->comps[c];
+				s32 s = p->data[(size_t)y * p->w + x];
+				if (p->sgnd) s += 1 << (p->prec - 1);
+				if (p->prec > 12) s >>= (p->prec - 12);
+				else s <<= (12 - p->prec);
+				v[c] = ctx->xyz_linear[(s<0) ? 0 : (s>=XYZ_STEPS) ? XYZ_STEPS-1 : s];
+			}
+			for (c=0; c<3; c++) {
+				Float l = m[3*c]*v[0] + m[3*c+1]*v[1] + m[3*c+2]*v[2];
+				*out++ = ctx->xyz_gamma[(l<=0) ? 0 : (l>=1) ? XYZ_STEPS-1 : (u32) (l * (XYZ_STEPS-1) + 0.5f)];
+			}
+		}
+	}
+	return GF_TRUE;
+}
 
 static u32 j2kdec_stride(GF_J2KCtx *ctx)
 {
@@ -106,6 +220,13 @@ static GF_Err j2kdec_configure_pid(GF_Filter *filter, GF_FilterPid *pid, Bool is
 	}
 	if (! gf_filter_pid_check_caps(pid))
 		return GF_NOT_SUPPORTED;
+
+	/*what a demultiplexer that knows says of the three components*/
+	p = gf_filter_pid_get_property(pid, GF_PROP_PID_PIXFMT);
+	ctx->ycc = (p && (p->value.uint == GF_PIXEL_YUV)) ? GF_TRUE : GF_FALSE;
+	ctx->to_rgb = (p && !ctx->ycc) ? GF_TRUE : GF_FALSE;
+	p = gf_filter_pid_get_property(pid, GF_PROP_PID_COLR_PRIMARIES);
+	ctx->xyz = (p && (p->value.uint == 10)) ? GF_TRUE : GF_FALSE;
 
 	p = gf_filter_pid_get_property(pid, GF_PROP_PID_DECODER_CONFIG);
 skip_dsi:
@@ -193,7 +314,8 @@ skip_dsi:
 			resolved from the properties the pid declares at configure time,
 			and a pid that says RGB is one mp4mx will happily take as
 			uncompressed video, leaving the encoder unconnected.*/
-			ctx->pixel_format = (enum_cs == 18) ? GF_PIXEL_YUV : GF_PIXEL_RGB;
+			ctx->pixel_format = ((enum_cs == 18) && !ctx->to_rgb) ? GF_PIXEL_YUV : GF_PIXEL_RGB;
+			if (enum_cs == 18) ctx->ycc = GF_TRUE;
 			break;
 		default:
 			return GF_NOT_SUPPORTED;
@@ -214,8 +336,8 @@ skip_dsi:
 		ctx->grey16 = (p && (p->value.uint == GF_PIXEL_GREY16)) ? GF_TRUE : GF_FALSE;
 		if (ctx->grey16)
 			ctx->pixel_format = GF_PIXEL_GREY16;
-		else if (p && (p->value.uint != GF_PIXEL_YUV))
-			ctx->pixel_format = GF_PIXEL_RGB;
+		else if (p)
+			ctx->pixel_format = ctx->ycc ? GF_PIXEL_YUV : GF_PIXEL_RGB;
 	}
 
 	ctx->ipid = pid;
@@ -232,7 +354,14 @@ skip_dsi:
 	if (ctx->pixel_format) {
 		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_STRIDE, &PROP_UINT( j2kdec_stride(ctx) ) );
 		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_PIXFMT, &PROP_UINT(ctx->pixel_format) );
-		gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_COLR_RANGE, &PROP_BOOL(GF_TRUE) );
+		if (ctx->xyz) {
+			/*converted here*/
+			gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_COLR_PRIMARIES, &PROP_UINT(1));
+			gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_COLR_TRANSFER, &PROP_UINT(1));
+		}
+		/*full range, unless the container says otherwise*/
+		if (!ctx->ycc || !gf_filter_pid_get_property(pid, GF_PROP_PID_COLR_RANGE))
+			gf_filter_pid_set_property(ctx->opid, GF_PROP_PID_COLR_RANGE, &PROP_BOOL(GF_TRUE) );
 	}
 	return GF_OK;
 }
@@ -269,15 +398,6 @@ void info_callback(const char *msg, void *client_data)
 	} else {
 		GF_LOG(GF_LOG_DEBUG, GF_LOG_CODEC, ("[OpenJPEG] coverage test\n"));
 	}
-}
-
-/*
-* Divide an integer by a power of 2 and round upwards.
-*
-* a divided by 2^b
-*/
-static int int_ceildivpow2(int a, int b) {
-	return (a + (1 << b) - 1) >> b;
 }
 
 #if OPENJP2
@@ -335,7 +455,7 @@ static OPJ_BOOL j2kdec_stream_seek(OPJ_OFF_T nb_bytes, void *user_data)
 
 static GF_Err j2kdec_process(GF_Filter *filter)
 {
-	u32 i, w, wr, h, hr, wh, size, pf;
+	u32 i, x, y, w, h, size, pf;
 	u8 *data, *buffer;
 	opj_dparameters_t *parameters;	/* decompression parameters */
 #if OPENJP2
@@ -353,7 +473,7 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 	u32 start_offset=0;
 	GF_J2KCtx *ctx = gf_filter_get_udta(filter);
 	GF_FilterPacket *pck, *pck_dst;
-	Bool changed = GF_FALSE;
+	Bool changed = GF_FALSE, subsampled, xyz, ycc;
 	pck = gf_filter_pid_get_packet(ctx->ipid);
 	if (!pck) {
 		if (gf_filter_pid_is_eos(ctx->ipid))
@@ -498,17 +618,34 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 		gf_filter_pid_drop_packet(ctx->ipid);
 		return GF_NOT_SUPPORTED;
 	}
-	/*comps[1] and comps[2] only exist from 3 components on: this test used
-	to read past the array on a greyscale image*/
-	if ((ctx->nb_comp==3)
-		&& (image->comps[0].w==2*image->comps[1].w)
-		&& (image->comps[1].w==image->comps[2].w)
-		&& (image->comps[0].h==2*image->comps[1].h)
-		&& (image->comps[1].h==image->comps[2].h)) {
+	/*every component must have its samples, and those after the first the size
+	of the picture or half of it; one without data was not decoded*/
+	for (i=0; i<image->numcomps; i++) {
+		const opj_image_comp_t *c = &image->comps[i];
+		if (!c->data || !c->prec || (c->prec > 31) || !c->w || !c->h
+			|| ((c->w != image->comps[0].w) && ((image->comps[0].w + 1) / 2 != c->w))
+			|| ((c->h != image->comps[0].h) && ((image->comps[0].h + 1) / 2 != c->h))) {
+			GF_LOG(GF_LOG_ERROR, GF_LOG_CODEC, ("[OpenJPEG] Component %u is missing or has an unusual size\n", i));
+			opj_image_destroy(image);
+			opj_stream_destroy(stream);
+			opj_destroy_codec(codec);
+			gf_filter_pid_drop_packet(ctx->ipid);
+			return GF_NOT_SUPPORTED;
+		}
+	}
+	/*smaller second and third components are differences of colour*/
+	subsampled = ((ctx->nb_comp>=3) && ((image->comps[1].w != image->comps[0].w) || (image->comps[1].h != image->comps[0].h)
+		|| (image->comps[2].w != image->comps[0].w) || (image->comps[2].h != image->comps[0].h))) ? GF_TRUE : GF_FALSE;
+	ycc = ((ctx->nb_comp>=3) && (subsampled || ctx->ycc)) ? GF_TRUE : GF_FALSE;
+	if (ycc && !ctx->to_rgb) {
 		pf = GF_PIXEL_YUV;
 		ctx->out_size = 3*ctx->width*ctx->height/2;
 		changed = GF_TRUE;
 	}
+	/*profiles 3 and 4 are those of digital cinema, always in XYZ*/
+	xyz = ((pf == GF_PIXEL_RGB) && (ctx->nb_comp==3) && (ctx->xyz
+		|| ((size > start_offset + 8) && !data[start_offset+6] && ((data[start_offset+7]==3) || (data[start_offset+7]==4))
+			&& (image->comps[0].prec==12)))) ? GF_TRUE : GF_FALSE;
 	if (ctx->grey16 && (ctx->nb_comp==1)) {
 		pf = GF_PIXEL_GREY16;
 		ctx->out_size = 2*ctx->width*ctx->height;
@@ -566,114 +703,48 @@ static GF_Err j2kdec_process(GF_Filter *filter)
 	pck_dst = gf_filter_pck_new_alloc(ctx->opid, ctx->out_size, &buffer);
 	if (!pck_dst) return GF_OUT_OF_MEM;
 
-	w = image->comps[0].w;
-	wr = int_ceildivpow2(image->comps[0].w, image->comps[0].factor);
-	h = image->comps[0].h;
-	hr = int_ceildivpow2(image->comps[0].h, image->comps[0].factor);
-	wh = wr*hr;
+	/*the size announced comes from the codestream: never read a component
+	further than what it has*/
+	w = MIN(ctx->width, image->comps[0].w);
+	h = MIN(ctx->height, image->comps[0].h);
+	if ((w != ctx->width) || (h != ctx->height))
+		memset(buffer, 0, ctx->out_size);
 
 	if (ctx->pixel_format == GF_PIXEL_GREY16) {
 		/*the samples as they are, little endian; a signed one keeps its two's
 		complement bits, for the windowing filter to extend*/
-		for (i=0; i<wh; i++) {
-			u16 v = (u16) (((w==wr) && (h==hr))
-				? image->comps[0].data[i]
-				: image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)]);
-			buffer[2*i] = (u8) (v & 0xFF);
-			buffer[2*i+1] = (u8) (v >> 8);
-		}
-	}
-	else if ((ctx->nb_comp==1) || (ctx->nb_comp==2)) {
-		/*grey (and grey+alpha, alpha dropped) replicated on R, G and B*/
-		for (i=0; i<wh; i++) {
-			u8 v = ((w==wr) && (h==hr))
-				? image->comps[0].data[i]
-				: image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-			buffer[3*i] = buffer[3*i+1] = buffer[3*i+2] = v;
-		}
-	}
-	else if (ctx->nb_comp==3) {
-
-		if ((image->comps[0].w==2*image->comps[1].w) && (image->comps[1].w==image->comps[2].w)
-		        && (image->comps[0].h==2*image->comps[1].h) && (image->comps[1].h==image->comps[2].h)) {
-
-			if ((w==wr) && (h==hr)) {
-				for (i=0; i<wh; i++) {
-					*buffer = image->comps[0].data[i];
-					buffer++;
-				}
-//				w = image->comps[1].w;
-				wr = int_ceildivpow2(image->comps[1].w, image->comps[1].factor);
-//				h = image->comps[1].h;
-				hr = int_ceildivpow2(image->comps[1].h, image->comps[1].factor);
-				wh = wr*hr;
-				for (i=0; i<wh; i++) {
-					*buffer = image->comps[1].data[i];
-					buffer++;
-				}
-				for (i=0; i<wh; i++) {
-					*buffer = image->comps[2].data[i];
-					buffer++;
-				}
-			} else {
-				for (i=0; i<wh; i++) {
-					*buffer = image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-				}
-				w = image->comps[1].w;
-				wr = int_ceildivpow2(image->comps[1].w, image->comps[1].factor);
-//				h = image->comps[1].h;
-				hr = int_ceildivpow2(image->comps[1].h, image->comps[1].factor);
-				wh = wr*hr;
-				for (i=0; i<wh; i++) {
-					*buffer = image->comps[1].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-				}
-				for (i=0; i<wh; i++) {
-					*buffer = image->comps[2].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-				}
-			}
-
-
-		} else if ((image->comps[0].w==image->comps[1].w) && (image->comps[1].w==image->comps[2].w)
-		           && (image->comps[0].h==image->comps[1].h) && (image->comps[1].h==image->comps[2].h)) {
-
-			if ((w==wr) && (h==hr)) {
-				for (i=0; i<wh; i++) {
-					u32 idx = 3*i;
-					buffer[idx] = image->comps[0].data[i];
-					buffer[idx+1] = image->comps[1].data[i];
-					buffer[idx+2] = image->comps[2].data[i];
-				}
-			} else {
-				for (i=0; i<wh; i++) {
-					u32 idx = 3*i;
-					buffer[idx] = image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-					buffer[idx+1] = image->comps[1].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-					buffer[idx+2] = image->comps[2].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-				}
+		for (y=0; y<h; y++) {
+			for (x=0; x<w; x++) {
+				u16 v = (u16) image->comps[0].data[(size_t)y * image->comps[0].w + x];
+				buffer[2*(y*ctx->width+x)] = (u8) (v & 0xFF);
+				buffer[2*(y*ctx->width+x)+1] = (u8) (v >> 8);
 			}
 		}
 	}
-	else if (ctx->nb_comp==4) {
-		if ((image->comps[0].w==image->comps[1].w) && (image->comps[1].w==image->comps[2].w) && (image->comps[2].w==image->comps[3].w)
-		        && (image->comps[0].h==image->comps[1].h) && (image->comps[1].h==image->comps[2].h) && (image->comps[2].h==image->comps[3].h)) {
-
-			/*alpha dropped, see configure_pid*/
-			if ((w==wr) && (h==hr)) {
-				for (i=0; i<wh; i++) {
-					u32 idx = 3*i;
-					buffer[idx] = image->comps[0].data[i];
-					buffer[idx+1] = image->comps[1].data[i];
-					buffer[idx+2] = image->comps[2].data[i];
-				}
-			} else {
-				for (i=0; i<wh; i++) {
-					u32 idx = 3*i;
-					buffer[idx] = image->comps[0].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-					buffer[idx+1] = image->comps[1].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-					buffer[idx+2] = image->comps[2].data[w * hr - ((i) / (wr) + 1) * w + (i) % (wr)];
-				}
-			}
+	else if ((ctx->pixel_format == GF_PIXEL_YUV) && (w == ctx->width) && (h == ctx->height)) {
+		j2kdec_write_yuv420(image, w, h, buffer);
+	}
+	else if (xyz && (w == ctx->width) && (h == ctx->height)) {
+		if (!j2kdec_write_xyz(ctx, image, w, h, buffer))
+			memset(buffer, 0, ctx->out_size);
+	}
+	else if ((ctx->pixel_format == GF_PIXEL_RGB) && ycc) {
+		j2kdec_write_ycc_rgb(image, w, h, ctx->width, buffer);
+	}
+	else if (ctx->pixel_format == GF_PIXEL_RGB) {
+		/*grey (and grey+alpha) replicated on R, G and B; alpha dropped, see
+		configure_pid*/
+		u32 c, g = (ctx->nb_comp >= 3) ? 1 : 0;
+		for (y=0; y<h; y++) {
+			u8 *line = buffer + (size_t)y * ctx->width * 3;
+			for (x=0; x<w; x++)
+				for (c=0; c<3; c++)
+					*line++ = j2kdec_sample(&image->comps[c*g], x, y, GF_FALSE);
 		}
+	}
+	else {
+		GF_LOG(GF_LOG_ERROR, GF_LOG_CODEC, ("[OpenJPEG] Unsupported layout of components\n"));
+		memset(buffer, 0, ctx->out_size);
 	}
 
 	opj_image_destroy(image);
@@ -705,6 +776,13 @@ static GF_Err j2kdec_initialize(GF_Filter *filter)
 	return GF_OK;
 }
 
+static void j2kdec_finalize(GF_Filter *filter)
+{
+	GF_J2KCtx *ctx = gf_filter_get_udta(filter);
+	if (ctx->xyz_linear) gf_free(ctx->xyz_linear);
+	if (ctx->xyz_gamma) gf_free(ctx->xyz_gamma);
+}
+
 static const GF_FilterCapability J2KCaps[] =
 {
 	CAP_UINT(GF_CAPS_INPUT,GF_PROP_PID_STREAM_TYPE, GF_STREAM_VISUAL),
@@ -729,6 +807,7 @@ GF_FilterRegister J2KRegister = {
 	.priority = 1,
 	SETCAPS(J2KCaps),
 	.initialize = j2kdec_initialize,
+	.finalize = j2kdec_finalize,
 	.configure_pid = j2kdec_configure_pid,
 	.process = j2kdec_process,
 	.hint_class_type = GF_FS_CLASS_DECODER
